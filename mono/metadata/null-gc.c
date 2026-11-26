@@ -121,6 +121,12 @@ mono_gc_get_heap_size (void)
 }
 
 int64_t
+mono_gc_get_unmapped_size (void)
+{
+	return 0;
+}
+
+int64_t
 mono_gc_get_max_time_slice_ns()
 {
 	return 0;

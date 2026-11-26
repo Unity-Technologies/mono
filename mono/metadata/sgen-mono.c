@@ -2644,6 +2644,12 @@ mono_gc_get_heap_size (void)
 	return (int64_t)sgen_gc_get_total_heap_allocation ();
 }
 
+int64_t
+mono_gc_get_unmapped_size (void)
+{
+	return 0;
+}
+
 void
 mono_gc_get_gcmemoryinfo (gint64* high_memory_load_threshold_bytes,
 						  gint64* memory_load_bytes,
