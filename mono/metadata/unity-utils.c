@@ -1964,6 +1964,27 @@ mono_unity_gc_heap_foreach(GFunc callback, gpointer user_data)
 #endif
 }
 
+#if HAVE_BOEHM_GC
+static void handle_gc_unmapped_range(void* userData, gpointer range_start, gpointer range_end)
+{
+	execution_ctx* ctx = (execution_ctx*)userData;
+	mono_heap_chunk chunk;
+	chunk.start = range_start;
+	chunk.size = (uint8_t *)range_end - (uint8_t *)range_start;
+	ctx->callback(&chunk, ctx->user_data);
+}
+#endif
+MONO_API void
+mono_unity_gc_unmapped_committed_range_foreach(GFunc callback, gpointer user_data)
+{
+#if HAVE_BOEHM_GC
+	execution_ctx ctx;
+	ctx.callback = callback;
+	ctx.user_data = user_data;
+	GC_foreach_unmapped_committed_range(&ctx, handle_gc_unmapped_range);
+#endif
+}
+
 //GC handles
 static void
 handle_gc_handle(gpointer handle_target, gpointer handle_report_callback)
