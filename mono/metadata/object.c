@@ -5768,6 +5768,9 @@ mono_runtime_try_invoke_array (MonoMethod *method, void *obj, MonoArray *params,
 		/* obj must be already unboxed if needed */
 		if (exc) {
 			res = mono_runtime_try_invoke (method, obj, pa, exc, error);
+			/* The target threw: there is no return value to post-process. */
+			if (*exc)
+				goto exit_null;
 		} else {
 			res = mono_runtime_invoke_checked (method, obj, pa, error);
 		}
