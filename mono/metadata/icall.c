@@ -4022,7 +4022,20 @@ ves_icall_InternalInvoke (MonoReflectionMethodHandle method_handle, MonoObjectHa
 			goto exit;
 		}
 	}
-	result = mono_runtime_invoke_array_checked (m, obj, params, error);
+	{
+		/*
+		 * Catch the target's exception here instead of letting it unwind through the
+		 * native frames of this icall: unwinding skips their HANDLE_FUNCTION_RETURN and
+		 * leaks the handles they hold. Rethrowing it as the pending exception lets
+		 * RuntimeMethodInfo.Invoke wrap it, and keeps the original stack trace.
+		 */
+		MonoObject *invoke_exc = NULL;
+		result = mono_runtime_try_invoke_array (m, obj, params, &invoke_exc, error);
+		if (invoke_exc) {
+			result = NULL;
+			mono_error_set_exception_instance (error, (MonoException *)invoke_exc);
+		}
+	}
 	goto exit;
 return_null:
 	result = NULL;
