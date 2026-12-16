@@ -11,6 +11,8 @@ namespace BuildProgram
 
         internal static void Main()
         {
+            using BuildProgramContext context = new BuildProgramContext();
+
             var manifest = "manifest.stevedore";
 
             Backend.Current.StevedoreSettings = new StevedoreSettings

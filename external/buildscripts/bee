@@ -1,9 +1,239 @@
-#!/bin/sh
-attempt=0
-until [ "$attempt" -ge 10 ]
-do
-   mono bee.exe "$@" && break
-   attempt=$((attempt+1)) 
-   sleep 5
-   echo "\nRetry running bee... $attempt"
-done
+#!/bin/bash
+
+# Bee bootstrap script. You typically invoke this script directly. It's responsible for
+# downloading a dotnet runtime if required, and for downloading a bee distribution if
+# required, and for starting the actual bee.
+#driver executable.
+set -euo pipefail
+
+# Ensure some environment variables that can break the build are not set.
+unset MSBuildSDKsPath # See BUILD-1219
+
+# Require unzip.
+if ! command -v unzip >/dev/null 2>&1; then
+  echo "Bee: unzip utility required but not found; for Ubuntu/WSL try 'sudo apt-get install unzip'"
+  exit 1
+fi
+
+# These two values will be replaced by the buildprocess when this script is used in a
+# bootstrap distribution. When not replaced this script assumes it lives next to the
+# standalone driver.
+use_bee_from_steve="bee/74856b4f302a_558e58cc2ac9ed7b93d24b7f9f4672ca6f101a418b955e2a32d0bf6dffaec690.zip"
+use_bee_from_steve_repo="https://public-stevedore.unity3d.com/r/public"
+
+if [[ "$use_bee_from_steve_repo" =~ .*testing.* ]]; then
+  echo "Warning this bee bootstrap script is using a bee from the testing repository. This fine for testing, but not to use in production."
+fi
+
+if [[ "$OSTYPE" == "msys" ]]; then
+  echo "It looks like you're running the bee bash script on windows. This is not supported, run bee.bat instead"
+  exit 1
+fi
+
+# Stevedore artifacts for the dotnet runtimes & SDKs. these are produced by the
+# yamato CI UploadDotNetSdk. The zip file contains an info file that
+# describes from which git commit / yamato-id it was built.  They are plain
+# upstream packages, just unzipped & rezipped with this extra information added.
+dotnet_runtime_linux="dotnet-runtime-linux-x64/10.0.11-9854b7a_4e49c5512da4149987b14302291385a7da198278b570dcdaaea0669139dc9d3a.zip"
+dotnet_runtime_osx_x64="dotnet-runtime-osx-x64/10.0.11-9854b7a_ff18c2e785cb5a27b4c1e721dd9383c1fb45cf4447c6079026b635eedb783d6c.zip"
+dotnet_runtime_osx_arm64="dotnet-runtime-osx-arm64/10.0.11-9854b7a_b8bdcd10c63223ccd9d58f2714a30cb24e647e97af54af1c2d89c1243c313865.zip"
+dotnet_sdk_linux="dotnet-sdk-linux-x64/10.0.303-9854b7a_5e248a0b4ee4147d4c1af05dc851fe93af8b08d0b0c0b1dddadea810e4fbf32b.7z"
+dotnet_sdk_osx_x64="dotnet-sdk-osx-x64/10.0.303-9854b7a_29387043037d7a02fe59cb9c39b57bad96401e47aa6a0a36c053bdfd2bbaeb7d.7z"
+dotnet_sdk_osx_arm64="dotnet-sdk-osx-arm64/10.0.303-9854b7a_178eab56d8dcd34270d820c985e78c3641b30498578c14744f7f09d75ef03ca9.7z"
+
+steve_artifact_return_value=""
+
+uname=$(uname)
+case ${uname} in
+    Darwin)
+        hashCmd="shasum -a 256"
+    ;;
+    Linux)
+        hashCmd=sha256sum
+    ;;
+    *)
+        echo "Error: unknown system: \"${uname}\"";
+        exit 1
+    ;;
+esac
+
+download_or_return_steve_artifact()
+{
+    local steve_name="$1"
+
+    local steve_repo_url="$2"
+    local unzip_dir_path="$HOME/.beebootstrap/$steve_name"
+
+    if [ ! -d "$unzip_dir_path" ]; then
+        if [ "$(which curl)" = /snap/bin/curl ]
+        then
+            echo "WARNING: apparmor can interfere with the curl snap package."
+            echo "If you get access denied errors, install curl normally:"
+            echo "  sudo apt-get install -y curl"
+            sleep 1
+        fi
+
+        echo "Downloading $3."
+
+        download_link="$steve_repo_url/$steve_name"
+        temporary_dir="$HOME/.beebootstrap/download_$RANDOM"
+        mkdir -p "$temporary_dir"
+        downloaded_file="$temporary_dir/download.zip"
+
+        dl_filename=$(basename "$download_link")
+        exp_sha256=$(echo "$dl_filename" | sed -e "s/.*_//" -e "s/\..*//")
+
+        # A couple of short retries first, then back off to ~30s intervals; the
+        # last retry lands a bit past the 3 minute mark before giving up.
+        dl_success=0
+        for sleepy_time in 0 2 2 30 30 30 30 30 30 30
+        do
+            sleep $sleepy_time
+
+            # --fail means that if the http result is not OK, curl will actually fail.
+            # If not it will write a beautiful 404 page into $downloaded_file and exit
+            # with code 0.
+            if curl --fail --location "$download_link" --output "$downloaded_file"
+            then
+                actual_sha256=$($hashCmd "$downloaded_file" | cut -d' ' -f1)
+                if [ "$actual_sha256" = "$exp_sha256" ]
+                then
+                    dl_success=1
+                    break
+                fi
+
+                echo "$downloaded_file sha256 mismatch (expected: $exp_sha256 actual: $actual_sha256), removing"
+                rm -f "$downloaded_file"
+            fi
+        done
+
+        if [ "$dl_success" != 1 ]
+        then
+            echo "Error: bee bootstrap download failed" 1>&2
+            exit 1
+        fi
+
+        # After downloading into the temporary directory, we unzip it into the same temporary directory.
+        unzip -q -d "$temporary_dir" "$downloaded_file"
+        # then we delete the zip file, so only its contents remain.
+        rm -f "$downloaded_file"
+
+        # Ensure that the directory we need to put the final results in parent directory exists.
+        mkdir -p "$(dirname "$unzip_dir_path")"
+
+        # And we move the temporary directory to the final location. We use a move, so that it's
+        # atomic, and a failed download, or a failed unzp cannot result in a situation where the
+        # targetdirectory did get created, but did not get properly populated. This way we can
+        # use the presence of the directory as indication.
+        mv "$temporary_dir" "$unzip_dir_path"
+    fi
+
+    # Bash does not support return values, so we assign it to a global. Yep.
+    steve_artifact_return_value="$unzip_dir_path"
+}
+
+dotnet_runtime_steve=""
+dotnet_sdk_steve=""
+determine_dotnet_runtime_steve() {
+   type="$(uname)-$(uname -m)"
+   case "$type" in
+       Darwin-x86_64)
+           dotnet_runtime_steve="$dotnet_runtime_osx_x64"
+           dotnet_sdk_steve="$dotnet_sdk_osx_x64"
+           ;;
+       Darwin-arm64)
+           dotnet_runtime_steve="$dotnet_runtime_osx_arm64"
+           dotnet_sdk_steve="$dotnet_sdk_osx_arm64"
+           ;;
+       Linux-x86_64)
+           dotnet_runtime_steve="$dotnet_runtime_linux"
+           dotnet_sdk_steve="$dotnet_sdk_linux"
+           ;;
+       *)
+           echo "Unsupported system: $type"
+           exit 1
+           ;;
+   esac
+}
+
+if [ "$use_bee_from_steve" == "no" ]; then
+    # This script supports running as part of a full bee distribution. In this case,
+    # use_bee_from_steve is not set, and we find the path to the distribution by
+    # looking at where the script itself is. It shuold be placed in Standalone/Release
+    # of the distribution.
+    standalone_release="$(dirname "$0")"
+else
+    # We also support downloading the bee distribution from a stevedore server. In
+    # this case use_bee_from_steve should be set to a stevedore artifact name.
+    # We'll download it and run it. In this mode, the only thing a user needs to
+    # version in their repo is this script.
+    download_or_return_steve_artifact "$use_bee_from_steve" "$use_bee_from_steve_repo" "Bee distribution"
+    standalone_release="$steve_artifact_return_value/Standalone/Release"
+fi
+
+distribution_path="$(cd "${standalone_release}/../.." && pwd)"
+standalone_path="$standalone_release/Bee.StandaloneDriver.exe"
+if [ ! -e "$standalone_path" ]; then
+    standalone_path="$standalone_release/Bee.StandaloneDriver.dll"
+fi
+
+determine_dotnet_runtime_steve
+
+if [ "${BEE_DOTNET_MUXER-}" != "" ]; then # If we are recursing, then use the dotnet.exe from outside.
+    dotnet_exe=$BEE_DOTNET_MUXER
+else
+    download_or_return_steve_artifact "$dotnet_runtime_steve" "https://public-stevedore.unity3d.com/r/public" "Dotnet runtime"
+    dotnet_exe="$steve_artifact_return_value/dotnet"
+fi
+
+# We assign BEE_DOTNET_MUXER env var here, so that the bee that is running knows how
+# it can use this dotnet runtime to start other dotnet framework dependent apps.
+# It uses this to run the stevedore downloader program.
+export BEE_DOTNET_MUXER="$dotnet_exe"
+export BEE_DISTRIBUTION_PATH="$distribution_path"
+export DOTNET_MULTILEVEL_LOOKUP=0
+
+if [ "${1:-default}" == "dotnet" ]; then
+
+    if [ "${BEE_DOTNET_SDK_UNZIP_DIR_PATH-}" != "" ]; then # if there is a dotnet_sdk from outside
+        # Use the dotnet sdk from outside.
+        bee_dotnet_sdk_unzip_dir_path=$BEE_DOTNET_SDK_UNZIP_DIR_PATH
+    else
+        # Use bee steve to download and unpack the dotnet SDK
+        bee_dotnet_sdk_unzip_dir_path="$HOME/.beebootstrap/$dotnet_sdk_steve"
+        "$dotnet_exe" "$standalone_path" "steve" "internal-unpack" "public" "$dotnet_sdk_steve" "$bee_dotnet_sdk_unzip_dir_path"
+
+        # Use the dotnet sdk we just downloaded.
+        export BEE_DOTNET_SDK_UNZIP_DIR_PATH=$bee_dotnet_sdk_unzip_dir_path
+    fi
+
+    # Set the path so this dotnet SDK can be used by child processes.
+    PATH="$bee_dotnet_sdk_unzip_dir_path:$PATH"
+
+    # DOTNET_ROOT lets child processes locate the .NET runtime directly. Without it,
+    # spawned processes (e.g. vstest test hosts) cannot find hostfxr and fail to start.
+    export DOTNET_ROOT=$bee_dotnet_sdk_unzip_dir_path
+
+    # Invoke dotnet with the User's args.
+    shift 1; 
+    dotnet_sdk_exe="$bee_dotnet_sdk_unzip_dir_path/dotnet"
+    $dotnet_sdk_exe "$@"
+
+else
+
+    # Invoke bee, retrying to ride out transient Stevedore download failures.
+    attempt=0
+    until "$dotnet_exe" "$standalone_path" "$@"
+    do
+        attempt=$((attempt+1))
+        if [ "$attempt" -ge 10 ]; then
+            exit 1
+        fi
+        sleep 5
+        echo "Retry running bee... $attempt"
+    done
+fi
+
+
+# Automatically generated by Yamato Job: https://unity-ci.cds.internal.unity3d.com/job/80105653
+#MANIFEST public: bee/74856b4f302a_558e58cc2ac9ed7b93d24b7f9f4672ca6f101a418b955e2a32d0bf6dffaec690.zip
