@@ -1507,6 +1507,13 @@ typedef struct
 	size_t size;
 } mono_heap_chunk;
 
+typedef struct
+{
+	gpointer start;
+	size_t size;
+	uint8_t usage;
+} mono_heap_chunk_ex;
+
 // class metadata memory
 static void
 handle_mem_pool_chunk(gpointer chunkStart, gpointer chunkEnd, gpointer userData)
@@ -1959,6 +1966,41 @@ mono_unity_gc_heap_foreach(GFunc callback, gpointer user_data)
 	ctx.callback = callback;
 	ctx.user_data = user_data;
 	GC_foreach_heap_section(&ctx, handle_gc_heap_chunk);
+#else
+	g_assert_not_reached();
+#endif
+}
+
+#if HAVE_BOEHM_GC
+// usage: 0 = unspecified, 1 = used, 2 = free, 3 = padding (GC_heap_section_type remapped to the memory-snapshot wire encoding).
+static uint8_t heap_chunk_usage_from_type(GC_heap_section_type type)
+{
+	switch (type) {
+	case GC_HEAP_SECTION_TYPE_USED: return 1;
+	case GC_HEAP_SECTION_TYPE_FREE: return 2;
+	case GC_HEAP_SECTION_TYPE_PADDING: return 3;
+	default: return 0;
+	}
+}
+
+static void handle_gc_heap_chunk_ex(void* userData, gpointer chunk_start, gpointer chunk_end, GC_heap_section_type type)
+{
+	execution_ctx* ctx = (execution_ctx*)userData;
+	mono_heap_chunk_ex chunk;
+	chunk.start = chunk_start;
+	chunk.size = (uint8_t *)chunk_end - (uint8_t *)chunk_start;
+	chunk.usage = heap_chunk_usage_from_type(type);
+	ctx->callback(&chunk, ctx->user_data);
+}
+#endif
+MONO_API void
+mono_unity_gc_heap_foreach_ex(GFunc callback, gpointer user_data)
+{
+#if HAVE_BOEHM_GC
+	execution_ctx ctx;
+	ctx.callback = callback;
+	ctx.user_data = user_data;
+	GC_foreach_heap_section(&ctx, handle_gc_heap_chunk_ex);
 #else
 	g_assert_not_reached();
 #endif
