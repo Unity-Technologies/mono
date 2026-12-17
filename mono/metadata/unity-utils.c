@@ -1514,6 +1514,15 @@ typedef struct
 	uint8_t usage;
 } mono_heap_chunk_ex;
 
+typedef struct
+{
+	gpointer start;
+	size_t size;
+	size_t objectSize;
+	uint8_t kind;
+	uint32_t markedCount;
+} mono_heap_block_info;
+
 // class metadata memory
 static void
 handle_mem_pool_chunk(gpointer chunkStart, gpointer chunkEnd, gpointer userData)
@@ -2001,6 +2010,32 @@ mono_unity_gc_heap_foreach_ex(GFunc callback, gpointer user_data)
 	ctx.callback = callback;
 	ctx.user_data = user_data;
 	GC_foreach_heap_section(&ctx, handle_gc_heap_chunk_ex);
+#else
+	g_assert_not_reached();
+#endif
+}
+
+#if HAVE_BOEHM_GC
+static void handle_gc_heap_block(void* userData, GC_PTR start, GC_word size, GC_word objectSize, unsigned char kind, unsigned int markedCount)
+{
+	execution_ctx* ctx = (execution_ctx*)userData;
+	mono_heap_block_info block;
+	block.start = start;
+	block.size = size;
+	block.objectSize = objectSize;
+	block.kind = kind;
+	block.markedCount = markedCount;
+	ctx->callback(&block, ctx->user_data);
+}
+#endif
+MONO_API void
+mono_unity_gc_heap_block_foreach(GFunc callback, gpointer user_data)
+{
+#if HAVE_BOEHM_GC
+	execution_ctx ctx;
+	ctx.callback = callback;
+	ctx.user_data = user_data;
+	GC_foreach_heap_block(&ctx, handle_gc_heap_block);
 #else
 	g_assert_not_reached();
 #endif
