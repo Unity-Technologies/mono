@@ -473,6 +473,12 @@ mono_gc_get_heap_size (void)
 }
 
 int64_t
+mono_gc_get_unmapped_size (void)
+{
+	return GC_get_unmapped_bytes_still_committed ();
+}
+
+int64_t
 mono_gc_get_max_time_slice_ns()
 {
 	return GC_get_time_limit_ns();
